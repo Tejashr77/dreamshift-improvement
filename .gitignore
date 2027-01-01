@@ -20,3 +20,6 @@ dist-desktop
 
 # Vercel project link
 .vercel
+
+.vercel
+.env*
