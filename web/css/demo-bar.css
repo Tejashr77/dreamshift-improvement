@@ -1,0 +1,51 @@
+/* The demo's bar (web/demo.tsx): what this is and the way back, docked underneath the app at every width so it never
+   covers the chat composer (its send button reaches the window's right edge on a laptop) or the bottom tabs. */
+html.demo:not(.practice) body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+html.demo:not(.practice) #root {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+html.demo:not(.practice) .app.phone,
+html.demo:not(.practice) .app.phone.with-panel,
+html.demo:not(.practice) .app.phone.with-preview {
+  height: 100%;
+}
+.demo-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid color-mix(in srgb, var(--pill-ink) 16%, transparent);
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  font: 500 var(--fs-sm) / 1.2 var(--font-sans);
+}
+.demo-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-full);
+  padding: 5px 12px;
+  background: var(--pill-ink);
+  color: var(--pill-bg);
+  font: inherit;
+  cursor: pointer;
+}
+.demo-bar kbd {
+  font: 500 var(--fs-xs) var(--font-sans);
+  opacity: 0.8;
+}
+@media (max-width: 700px) {
+  .demo-bar kbd {
+    display: none;
+  }
+}

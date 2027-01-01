@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+ios
+android
+native
+mesh
+store
+electron
+docs

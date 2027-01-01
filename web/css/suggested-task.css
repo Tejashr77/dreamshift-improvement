@@ -1,0 +1,7 @@
+/* suggested-task: loaded after styles.css (main.tsx imports every file in web/css). */
+/* A suggested chat (Dock.tsx DockSplit, propose_split) in the decision look: the start of the brief, the whole brief
+   and why on demand. */
+.split-brief { color: var(--ink-muted); font-size: var(--fs-sm); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.split-brief.whole { display: block; }
+.split-brief p { margin: 0 0 6px; }
+.split-why { color: var(--ink-muted); font-size: var(--fs-sm); border-top: 1px solid var(--line); padding-top: 6px; }

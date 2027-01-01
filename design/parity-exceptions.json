@@ -1,0 +1,291 @@
+{
+  "interface.list.refresh": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "a pull gesture of a touch list; the web reloads itself over its live connection",
+    "reviewWhen": "The web gains a manual refresh or the live connection changes.",
+    "watch": [
+      "refreshable",
+      "pullToRefresh",
+      "new WebSocket(",
+      "refreshTasks("
+    ],
+    "decision": "Main interface review 2026-12-16, exc-touch / list.refresh",
+    "review": "2026-12-19 (connector catalog): the iPhone Connectors page's pull-to-refresh now reloads the catalog too; the web still reloads over its live connection without a pull gesture, Android keeps its pull refresh."
+  },
+  "interface.row.swipe": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "a swipe is a touch gesture; on the web the same actions are buttons on the row (hover), keys and the row menu",
+    "reviewWhen": "Row gestures or the equivalent menu actions change.",
+    "watch": [
+      "swipeActions",
+      "SwipeToDismissBox",
+      "SessionMenu(",
+      "TaskRowMenu("
+    ],
+    "review": "Residential IP keeps Remove as a swipe and context menu on iOS. The web and Android row buttons restore the same default route.",
+    "decision": "Main interface review 2026-12-16, exc-touch / row.swipe"
+  },
+  "interface.search.palette": {
+    "on": [
+      "web"
+    ],
+    "why": "The computer has a keyboard command palette. Each command must still be reachable on the phones.",
+    "reviewWhen": "The phones gain a command menu (a palette or a searchable list of commands).",
+    "watch": [
+      "setPalette",
+      "CommandPalette",
+      "command palette",
+      ".keyboardShortcut(",
+      "Key.MetaLeft"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-palette / search.palette",
+    "review": "2026-12-28 (phone audit): the iPhone's hardware-keyboard shortcuts (.keyboardShortcut, the done card, the Inbox tab and others) only press buttons that are on screen on every app; neither phone has a command menu, so the palette stays on the computer."
+  },
+  "interface.chat.share": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "the phone's share sheet; the desktop app saves the file instead",
+    "reviewWhen": "Export or the system share sheet becomes available on more clients.",
+    "watch": [
+      "navigator.share",
+      "ActivityView",
+      "ACTION_SEND",
+      "ShareLink"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-share-secret / chat.share",
+    "review": "2026-12-19 (phone local browser): only how the phone's local browser loads pages changed; the share sheet, the system share targets and what the desktop does are unchanged."
+  },
+  "interface.approval.connector": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "Only the phone signs an unlinked grant. Sealed Asks you credentials use the shared key approval flow.",
+    "reviewWhen": "A sign-in moves to device sealing or the phone grant path is retired.",
+    "watch": [
+      "connseal",
+      "phoneOnly",
+      "vault/grants",
+      "PHONE_HELD",
+      "phoneHeld",
+      "linkedGrant",
+      "Use {sites}?"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.connector",
+    "review": "2026-12-28 (one holder per sign-in): a claim takes a sealed sign-in over and the older approval's device is never asked to refresh again, on the desktop app, iPhone and Android alike; both phones ask remint-start before a later refresh; unlinked grants and which devices approve sealed credentials are unchanged."
+  },
+  "interface.approval.sms": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "the code arrives on the phone (a Shortcuts automation keeps it there); the computer has no SMS",
+    "reviewWhen": "Another device can receive or relay the code.",
+    "watch": [
+      "Code from the SMS",
+      "smscode",
+      "vault/sms",
+      "SmsRetriever"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.sms",
+    "review": "2026-12-19 (Android SMS consent): SmsConsent on Android rebinds its launcher across MainActivity recreation; which devices receive, sign or approve SMS codes is unchanged."
+  },
+  "interface.approval.mac": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "The phone signs with its device key. The computer uses its own unlock dialog.",
+    "reviewWhen": "The guard changes which devices can sign a request.",
+    "watch": [
+      "vault/mac",
+      "MacGuard",
+      "Pending.Mac"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.mac",
+    "review": "2026-12-28 (removed server data): the iPhone keeps the Mac guard's settings per server and deletes them with a removed server, as Android; which devices offer, sign or approve a guard grant is unchanged."
+  },
+  "interface.approval.ask-phone": {
+    "on": [
+      "web"
+    ],
+    "why": "it sends the request to the phone; on the phone the request is already there",
+    "reviewWhen": "The approving device is selected or contacted differently.",
+    "watch": [
+      "siteLoginsAskPhone",
+      "approvalWays",
+      "site-logins/ask-phone"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-phone-keys / approval.ask-phone",
+    "review": "2026-12-17 (TAS-719): the rename Taskdesk → Dreamshift changes only names in texts; pushing a request to the phone still applies only from a computer where the phone is a separate device."
+  },
+  "interface.browser.long-press": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "a long press stands in for the right click; on the computer the right click goes to the page, which shows its own menu",
+    "reviewWhen": "The browser handles touch or context clicks differently.",
+    "watch": [
+      "Copy image address",
+      "longPress",
+      "longClick"
+    ],
+    "decision": "Main interface review 2026-12-16, exc-touch / browser.long-press",
+    "review": "2026-12-19 (connector catalog): the watch-word hits are only files the catalog touches; no browser touch gesture or desktop context click changed."
+  },
+  "interface.todos.beside": {
+    "on": [
+      "web"
+    ],
+    "why": "side-by-side to-dos beside an open chat need a wide screen; phones open to-dos in their own tab",
+    "reviewWhen": "iPad or Android tablets gain a side-by-side to-do split view beside an open chat.",
+    "watch": [
+      "Beside the chat",
+      "todosBeside"
+    ],
+    "decision": "Parity closeout 2026-12-17, exc-todos-beside",
+    "review": "2026-12-27 (App.tsx audit cleanup): only the comment on reopenSettings, which now also covers the account dialog and the Models page, says the page never closes beside the chat; no to-do split view changed on any client."
+  },
+  "settings.passwords.bind-key": {
+    "on": [
+      "web"
+    ],
+    "why": "the key is bound to the signed helper on that computer and confirmed with Touch ID there; a phone could only start it",
+    "reviewWhen": "The helper can bind a key remotely.",
+    "watch": [
+      "Bind key",
+      "bind-key",
+      "bindKey"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-20 (onboarding night findings): the watch-word match is only the tour's keyboard-binding prop bindKeys; password vault key binding is unchanged."
+  },
+  "settings.browser.chrome-download": {
+    "on": [
+      "web"
+    ],
+    "why": "the .zip is a file to unpack and load in Chrome on the computer itself, and the phone has no desktop Chrome to load it into; on the phones Developer install on your computer writes the same files there",
+    "reviewWhen": "Extension installation changes.",
+    "watch": [
+      "Download extension",
+      "chrome-extension.zip",
+      "Developer install"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-17 (TAS-719): the rename Taskdesk → Dreamshift changes only the name in texts on every client (labels, prompts, notifications); which devices offer, sign or approve this, and how, is unchanged."
+  },
+  "settings.places.phone-pair": {
+    "on": [
+      "web"
+    ],
+    "why": "⇧I shortcut on the computer shows the Taskdesk network phone join code as a QR code; phones add another phone directly in Settings › Environments › Taskdesk network",
+    "reviewWhen": "Pairing links or supported transports change.",
+    "watch": [
+      "/api/mobile/pair",
+      "pairLink",
+      "PairPhone"
+    ],
+    "decision": "TAS-298 Tailscale removal 2026-12-17: ⇧I Phone app QR dialog stays computer-only for the Taskdesk network phone join code; phones add another phone in Settings › Environments › Taskdesk network",
+    "review": "2026-12-28 (phone audit): the reason still holds with today's names: ⇧I is a computer shortcut for the Dreamshift network's phone code, and the phones add another phone in Settings › Environments › Add › Add phone (the Taskdesk network section is gone). GET /api/mobile/pair and the ⇧I dialog are unchanged."
+  },
+  "settings.places.disconnect-web": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "the plain browser shows the server itself, nothing to forget; the desktop app has it in Settings",
+    "reviewWhen": "A browser can join or forget a server.",
+    "watch": [
+      "forgetServer",
+      "removeServer",
+      "Disconnect from server"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-28 (removed server data): removing a server on the desktop app and iPhone now also deletes what its page or the app kept for it, as Android; a plain browser still shows its own server origin and has nothing to forget."
+  },
+  "settings.places.share-sheet": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "the phone's own share sheet; the computer copies the code",
+    "reviewWhen": "The computer can share a join code through the system share sheet.",
+    "watch": [
+      "navigator.share",
+      "ShareLink",
+      "ACTION_SEND",
+      "ActivityView"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-19 (phone local browser): only how the phone's local browser loads pages changed; the share sheet, the system share targets and the computer's copy are unchanged."
+  },
+  "settings.places.leave-demo": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "the demo exists only in the phone apps",
+    "reviewWhen": "Another client can enter or leave the demo.",
+    "watch": [
+      "Leave demo",
+      "Leave the demo",
+      "leaveDemo"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-28 (Duo test fixes): the iPhone now adds its tab bar accessory for Leave the demo only while in the demo, outside it the tab view has no accessory slot at all; the demo is still only in the phone apps, which keep its Leave the demo row in Settings › Environments."
+  },
+  "settings.care.update-computer": {
+    "on": [
+      "web"
+    ],
+    "why": "it restarts the desktop app or reloads the web page it runs in; the phone apps update through their store",
+    "reviewWhen": "The client update or release channel changes.",
+    "watch": [
+      "updateNow",
+      "update:now",
+      "Update Now",
+      "Restart to update",
+      "Load it now"
+    ],
+    "decision": "Previously approved in settings.actions.json at 1d3cab0e2",
+    "review": "2026-12-28 (compat-until): electron/updater.cjs only drops the universal Mac bridge (MAC_ZIP, MAC_FEED) from its exports, and the phones' Care code only gains end-date markers on Update now's answer of older servers; Update Now and Restart to update are unchanged on the desktop app and the web page, and the phone apps still update through their store."
+  },
+  "settings.notifications.system-sound": {
+    "on": [
+      "ios",
+      "android"
+    ],
+    "why": "a push on the phone can play the phone's own notification sound; a browser or the desktop app has no such sound to pick",
+    "reviewWhen": "Desktop or browser notifications gain a selectable system notification sound.",
+    "watch": [
+      "System sound",
+      "PushSound.system",
+      "NeedsYouSoundRules.SYSTEM"
+    ],
+    "decision": "Parity closeout 2026-12-17, exc-system-sound"
+  },
+  "page.app//Start at sign-in": {
+    "on": [
+      "web"
+    ],
+    "why": "the phones have no start at sign-in",
+    "reviewWhen": "iOS or Android let an app start by itself at sign-in, or the desktop app drops its login item.",
+    "watch": [
+      "setLoginItemSettings",
+      "getLoginItemSettings",
+      "startAtLogin",
+      "Start at sign-in"
+    ],
+    "decision": "Approved by Janik on the maintainer decision card for #5703 (2026-12-19): Settings › App › Start at sign-in only in the desktop app on Mac, Windows and Linux",
+    "approved": true
+  }
+}

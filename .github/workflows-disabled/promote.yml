@@ -1,0 +1,334 @@
+name: Promote
+
+# Service and desktop promote on every release (docs/RELEASING.md). Betas take iPhone and Android too by default
+# (platforms=all); a narrower selection leaves phones out. Stable inherits the exact phone builds and platform selection
+# of its source beta.
+# No schedule: the release agent runs it (a standing OK for betas and stables whose gates hold, docs/RELEASING.md "Who promotes"). STABLE_PROMOTE holds stable.
+# Hotfixes for an older stable promote from release/X.Y via inputs.branch without touching edge.
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: 'Channel to promote to'
+        type: choice
+        options: [beta, stable]
+        default: beta
+        required: true
+      branch:
+        description: 'Branch to promote from (empty: master; release/X.Y for a hotfix)'
+        required: false
+        default: ''
+      commit:
+        description: 'Commit (beta: any commit on branch; stable: a commit that was a beta). Empty: the newest that fits.'
+        required: false
+        default: ''
+      platforms:
+        description: 'Beta only (stable inherits its beta). Service and desktop ship with every selection; all = both phones too.'
+        type: choice
+        options: [all, "server,desktop", ios, android]
+        default: all
+      older_desktop:
+        description: 'Allow a desktop build older than the commit (only when nothing after it changed the app)'
+        type: boolean
+        default: false
+      skip_canary:
+        description: 'Override the 24 h chat-canary gate (only with explicit maintainer approval)'
+        type: boolean
+        default: false
+      reviewed_tag:
+        description: 'Release tag from the dry run required to publish, along with its full commit SHA'
+        required: false
+        default: ''
+      reviewed_notes:
+        description: 'Approved Markdown for the GitHub release, required to publish'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Only print the plan, change nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # One at a time, never cancelled: two promotions at once would race on the channel pointers. GitHub keeps at most one run waiting in a group, so a newer push
+  # replaces a run that has not started yet; the newer run promotes from the newest state.
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: contains(fromJSON('["taskdeskdev/taskdesk","dreamshiftdev/dreamshift"]'), github.repository)
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      issues: read
+      statuses: read
+    outputs:
+      to: ${{ steps.plan.outputs.to }}
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      ios_build: ${{ steps.plan.outputs.ios_build }}
+      android_name: ${{ steps.plan.outputs.android_name }}
+      android_code: ${{ steps.plan.outputs.android_code }}
+      desktop_tag: ${{ steps.plan.outputs.desktop_tag }}
+      chrome_items: ${{ steps.plan.outputs.chrome_items }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Gate
+        id: gate
+        env:
+          TO: ${{ inputs.to || 'beta' }}
+          STABLE_PROMOTE: ${{ vars.STABLE_PROMOTE }}
+        run: |
+          lib="const l = await import('./scripts/release-lib.mjs');"
+          # A release hold: STABLE_PROMOTE=off (or false, 0; any case) refuses every promotion to stable, so no agent or
+          # person can ship one by mistake while the stores review a build. The run ends red and says why.
+          if [ "$TO" = stable ] && [ "$(node --input-type=module -e "$lib console.log(l.isOff(process.argv[1]))" "$STABLE_PROMOTE")" = true ]; then
+            echo "::error::Stable is on hold: the repository variable STABLE_PROMOTE=$STABLE_PROMOTE. Delete it to promote to stable again."
+            echo "No stable: on hold (repository variable STABLE_PROMOTE=$STABLE_PROMOTE)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TO: ${{ inputs.to || 'beta' }}
+          BRANCH: ${{ inputs.branch }}
+          COMMIT: ${{ inputs.commit }}
+          # Betas take both phones unless a narrower selection is picked; a stable inherits its beta's, so it passes none.
+          PLATFORMS: ${{ (inputs.to || 'beta') == 'beta' && (inputs.platforms || 'all') || '' }}
+          REVIEWED_TAG: ${{ inputs.reviewed_tag }}
+          REVIEWED_NOTES: ${{ inputs.reviewed_notes }}
+          PLAY_PROMOTE: ${{ vars.PLAY_PROMOTE }}
+        run: node scripts/promote.mjs plan --to "$TO" ${BRANCH:+--branch "$BRANCH"} --commit "$COMMIT" --reviewed-tag "$REVIEWED_TAG" --platforms "$PLATFORMS" --out "$RUNNER_TEMP/plan.json" ${{ inputs.older_desktop && '--older-desktop' || '' }} ${{ inputs.skip_canary && '--skip-canary' || '' }} ${{ inputs.dry_run && '--dry-run' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outcome == 'success'
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 30
+
+  # The tag waits for Android: Google Play is the one step that can refuse (a running review, scripts/play-promote.mjs),
+  # and a tag whose release notes name an Android build Play did not take would put phones on the wrong channel. When
+  # Android is refused, nothing is tagged; promote again without Android or after the review.
+  release:
+    needs: [plan, android]
+    if: ${{ always() && needs.plan.result == 'success' && !inputs.dry_run && needs.plan.outputs.tag != '' && contains(fromJSON('["success","skipped"]'), needs.android.result) }}
+    name: Service (tag and GitHub release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - name: Release app token
+        # The GitHub App "Taskdesk Release" (docs/RELEASING.md, "Release token"), once the variable
+        # RELEASE_APP_CLIENT_ID is set: a token for this repository only, valid for an hour. If it fails, the step
+        # below still tags with RELEASE_TOKEN, then GITHUB_TOKEN, and "Release app token failed" turns the run red.
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - name: Tag and release
+        env:
+          # GITHUB_TOKEN may not tag a commit whose workflow files differ from master's (a beta behind master after a
+          # workflow change, #524); the release app's token (Contents + Workflows write) can, and RELEASE_TOKEN until
+          # the app is set. Without either the step fails with the command to make the tag by hand.
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_TOKEN || github.token }}
+        run: node scripts/promote.mjs release --plan "$RUNNER_TEMP/plan.json"
+      - name: Release app token failed
+        # RELEASE_APP_CLIENT_ID is set, but no app token could be made (a wrong ID or key, the app not installed on
+        # this repository, GitHub down). The tag above went on with the fallback; this makes the broken setup visible
+        # instead of quietly using RELEASE_TOKEN or GITHUB_TOKEN for good.
+        if: ${{ !cancelled() && steps.app-token.outcome == 'failure' }}
+        run: |
+          echo "::error::The release app's token could not be made (step \"Release app token\"): check the variable RELEASE_APP_CLIENT_ID, the secret RELEASE_APP_KEY and the app's installation (docs/RELEASING.md, \"Release token\")."
+          exit 1
+
+  # Phone jobs require their explicit build in the plan and a published release.
+  ios:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && !inputs.dry_run && needs.plan.outputs.ios_build != '' && needs.release.result == 'success' }}
+    name: iPhone
+    environment: testflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - name: Promote build ${{ needs.plan.outputs.ios_build }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+          ASC_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || vars.IOS_BUNDLE_ID }}
+          BUILD: ${{ needs.plan.outputs.ios_build }}
+          TO: ${{ needs.plan.outputs.to }}
+          # Stable: the App Store version must be the release's version (appstore-release.mjs refuses another build).
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          printf '%s' "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/key.p8"
+          export ASC_KEY_FILE="$RUNNER_TEMP/key.p8"
+          set -o pipefail
+          if [ "$TO" = beta ]; then
+            node scripts/testflight-public.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            WHATS_NEW="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).notes)' "$RUNNER_TEMP/plan.json")" \
+              node scripts/appstore-release.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.p8"
+
+  # Runs before the tag (the release job waits for it). Never cancels a running Google review: Play refuses the
+  # promotion instead (exit 3, "Android held"), and the whole promotion stops before anything is tagged.
+  android:
+    needs: [plan]
+    if: ${{ needs.plan.result == 'success' && !inputs.dry_run && needs.plan.outputs.android_code != '' }}
+    name: Android
+    environment: play
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the GitHub OIDC token Google exchanges for the Play service account
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Google Play sign-in set up?
+        env:
+          WIF_PROVIDER: ${{ vars.PLAY_WIF_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$WIF_PROVIDER" ] || [ -z "$SERVICE_ACCOUNT" ]; then
+            echo "::error::PLAY_WIF_PROVIDER / PLAY_SERVICE_ACCOUNT are not set in the environment play."; exit 1
+          fi
+      - name: Sign in to Google (no key)
+        id: gauth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WIF_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+      - name: Promote ${{ needs.plan.outputs.android_name }}
+        env:
+          PLAY_TOKEN: ${{ steps.gauth.outputs.access_token }}
+          TRACK: ${{ needs.plan.outputs.to == 'stable' && 'production' || 'beta' }}
+          VERSION_NAME: ${{ needs.plan.outputs.android_name }}
+          VERSION_CODE: ${{ needs.plan.outputs.android_code }}
+        run: |
+          set -o pipefail
+          node scripts/play-promote.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The desktop app: the build of the commit (Plan refuses an older or incomplete one) goes on the channel (desktop-channel.yml; on
+  # stable also the download links and the apt/dnf repositories).
+  # The jobs after the release check `always()` and the release's result themselves: the release needs android, which
+  # is skipped when the promotion has no Android, and without always() GitHub skips every job after a skipped one.
+  desktop:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && needs.release.result == 'success' && !inputs.dry_run && needs.plan.outputs.desktop_tag != '' }}
+    name: Desktop app
+    permissions:
+      contents: write
+      actions: read # desktop-channel.yml downloads the build's artifact (a called workflow gets at most these)
+    uses: ./.github/workflows/desktop-channel.yml
+    with:
+      channel: ${{ needs.plan.outputs.to }}
+      tag: ${{ needs.plan.outputs.desktop_tag }}
+      service: ${{ needs.plan.outputs.tag }}
+    secrets: inherit
+
+  # The Chrome extension: to the store items whose package changed since their last one (Plan's chrome_items;
+  # docs/RELEASING.md, "The Chrome extension").
+  chrome:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && needs.release.result == 'success' && !inputs.dry_run && needs.plan.outputs.chrome_items != '' }}
+    name: Chrome extension
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/chrome-store.yml
+    with:
+      items: ${{ needs.plan.outputs.chrome_items }}
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.tag }}
+      release: ${{ needs.plan.outputs.tag }}
+    secrets: inherit
+
+  # Without a new store package the release still carries the extension, built with its Dreamshift version
+  # (scripts/chrome-store.mjs attach), so every beta and stable release has the desktop files and it.
+  chrome-file:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && needs.release.result == 'success' && !inputs.dry_run && needs.plan.outputs.chrome_items == '' && needs.plan.outputs.tag != '' }}
+    name: Chrome extension file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - name: The extension on ${{ needs.plan.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.plan.outputs.tag }}
+        run: node scripts/chrome-store.mjs attach --release "$RELEASE"
+
+  changelog:
+    needs: [plan, release]
+    if: ${{ always() && needs.plan.result == 'success' && needs.release.result == 'success' && !inputs.dry_run && needs.plan.outputs.to == 'stable' }}
+    name: CHANGELOG and next version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: master
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - name: Branch for the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promote.mjs changelog --plan "$RUNNER_TEMP/plan.json"

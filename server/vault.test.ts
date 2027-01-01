@@ -1,0 +1,558 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+
+process.env.TASKDESK_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'td-vault-'));
+const v = await import('./vault.ts');
+const { allowed, vaultRoute } = await import('./mobile.ts');
+const { callSummary } = await import('./vaultmcp.ts');
+
+const TOKEN = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.fake-access-token';
+
+function fresh(write = false) {
+  v._reset();
+  return v._addAccount('alice', 'microsoft', 'Someone@Live.de', { write }); // private-scan: allow sample consumer-mail address
+}
+
+test('accounts: one per address, each with its own connector name', () => {
+  const a = fresh();
+  assert.equal(a.email, 'someone@live.de'); // private-scan: allow sample consumer-mail address
+  assert.equal(a.connector, 'microsoft-someone');
+  assert.equal(v._addAccount('alice', 'microsoft', 'someone@live.de', { write: true }).id, a.id); // private-scan: allow sample consumer-mail address
+  assert.equal(v.findAccount('alice', 'someone@live.de')?.write, true); // private-scan: allow sample consumer-mail address
+  assert.equal(v._addAccount('alice', 'google', 'me@acme.example').connector, 'google-acme');
+  assert.equal(v._addAccount('alice', 'google', 'x@gmail.com', { label: 'Privat' }).connector, 'google-privat'); // private-scan: allow sample consumer-mail address
+  // A label's accents and letters NFKD keeps are folded, not dropped.
+  assert.equal(v._addAccount('alice', 'google', 'y@gmail.com', { label: 'Büro Søren' }).connector, 'google-buro-soren'); // private-scan: allow sample consumer-mail address
+  assert.throws(() => v._addAccount('alice', 'yahoo', 'x@y.z'));
+  assert.equal(v.accountOfConnector('alice', 'google-acme')?.email, 'me@acme.example');
+  assert.equal(v.accountOfConnector('bob', 'google-acme'), undefined);
+});
+
+test('a request waits for the phone; approve gives a time-boxed access, the token never leaves memory', async () => {
+  const acc = fresh();
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'Steuer', account: acc, reason: 'Find the tax office letter', minutes: 15 });
+  assert.equal(g.mode, 'read');
+  const waiting = v.waitFor(g.id, 5000);
+  v.approve('alice', g.id, TOKEN, 3600, 'Mail.Read');
+  const after = await waiting;
+  assert.equal(after?.state, 'active');
+  assert.ok(after!.until! - Date.now() <= 15 * 60_000 + 50);
+  assert.equal(v.accessOf(g.id)?.token, TOKEN);
+  assert.ok(!fs.readFileSync(v._file, 'utf8').includes(TOKEN));
+  assert.ok(!JSON.stringify(v.grantsOf('alice')).includes(TOKEN));
+  assert.throws(() => v.end('bob', g.id));
+  // Read covers read only; the grant is this task's only.
+  assert.equal(v.activeGrant('t1', acc.id, 'read', 'alice')?.id, g.id);
+  assert.equal(v.activeGrant('t1', acc.id, 'write', 'alice'), undefined);
+  assert.equal(v.activeGrant('t2', acc.id, 'read', 'alice'), undefined);
+  v.end('alice', g.id);
+  assert.equal(v.accessOf(g.id), null);
+});
+
+test('write needs an account added with writing on', () => {
+  const ro = fresh(false);
+  assert.throws(() => v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: ro, mode: 'write', reason: 'send a mail' }), /may only be read/);
+  const rw = fresh(true);
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: rw, mode: 'write', reason: 'send a mail' });
+  v.approve('alice', g.id, TOKEN, 3600);
+  assert.equal(v.activeGrant('t1', rw.id, 'read', 'alice')?.id, g.id);
+  assert.equal(v.activeGrant('t1', rw.id, 'write', 'alice')?.id, g.id);
+});
+
+test('the access ends at the shorter of the request and the token lifetime', () => {
+  const acc = fresh();
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: acc, reason: 'read one mail', minutes: 60 });
+  v.approve('alice', g.id, TOKEN, 600);
+  assert.ok(g.until! - Date.now() <= 9 * 60_000 + 50);
+  v.sweep(g.until! + 1);
+  assert.equal(v.getGrant(g.id)?.state, 'ended');
+});
+
+test('a restart forgets every token: approved grants are over, open requests stay open', async () => {
+  const acc = fresh();
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: acc, reason: 'read one mail' });
+  v.approve('alice', g.id, TOKEN, 3600);
+  const open = v.request({ person: 'alice', taskId: 't2', taskTitle: 'y', account: acc, reason: 'read another mail' });
+  const again = await import(`./vault.ts?again=${Date.now()}`);
+  assert.equal(again.getGrant(g.id)?.state, 'ended');
+  assert.equal(again.getGrant(g.id)?.endedBy, 'restart');
+  assert.equal(again.getGrant(open.id)?.state, 'pending');
+  // Approved after the restart: the access works as always.
+  again.approve('alice', open.id, TOKEN, 3600);
+  assert.equal(again.accessOf(open.id)?.token, TOKEN);
+});
+
+test('an open request never runs out; it closes when its task is archived, deleted or handed over', () => {
+  const acc = fresh();
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: acc, reason: 'read one mail' });
+  v.sweep(Date.now() + 12 * 3600_000);
+  assert.equal(v.getGrant(g.id)?.state, 'pending');
+  assert.equal(v.pendingGrant('t1', acc.id, 'read', 'alice')?.id, g.id);
+  const other = v.request({ person: 'alice', taskId: 't2', taskTitle: 'y', account: acc, reason: 'read another mail' });
+  assert.equal(v.endTaskGrants('t1'), 1);
+  assert.equal(v.getGrant(g.id)?.state, 'expired');
+  assert.equal(v.getGrant(g.id)?.endedBy, 'task');
+  assert.throws(() => v.approve('alice', g.id, TOKEN, 3600), /expired already/);
+  assert.equal(v.getGrant(other.id)?.state, 'pending');
+});
+
+test('providers: sign-in scopes per mode, personal Microsoft accounts on the consumers authority', () => {
+  const [ms, g] = v.providers({ TASKDESK_VAULT_MICROSOFT_CLIENT_ID: 'abc', TASKDESK_VAULT_GOOGLE_CLIENT_ID: '123-abc.apps.googleusercontent.com' });
+  assert.match(ms.tokenUrl, /\/consumers\//);
+  assert.ok(ms.signIn.read.includes('offline_access') && ms.signIn.read.includes('Files.Read') && !ms.signIn.read.includes('ReadWrite'));
+  assert.ok(ms.signIn.write.includes('Mail.Send'));
+  assert.equal(g.redirectUri, 'com.googleusercontent.apps.123-abc:/oauthredirect');
+  assert.ok(g.access.read.includes('drive.readonly') && !g.access.read.includes('auth/drive '));
+  // Apps Script and Gmail settings only with writing (the phones check read-only tokens against their own read list).
+  for (const s of ['script.projects', 'script.scriptapp', 'gmail.settings.basic']) {
+    assert.ok(g.access.write.includes(`auth/${s}`) && g.signIn.write.includes(`auth/${s}`), s);
+    assert.ok(!g.access.read.includes('auth/script') && !g.signIn.read.includes(`auth/${s}`), s);
+  }
+  assert.deepEqual(v.providers({ TASKDESK_CLOUD_CLIENTS: 'off' }), []);
+});
+
+test('providers: phone apps before connectors still get their mail-only scopes', () => {
+  const [ms, g] = v.providers({ TASKDESK_VAULT_MICROSOFT_CLIENT_ID: 'abc', TASKDESK_VAULT_GOOGLE_CLIENT_ID: '123-abc.apps.googleusercontent.com' });
+  assert.equal(g.signInScope, 'openid email https://www.googleapis.com/auth/gmail.readonly');
+  assert.deepEqual(g.accessScope, { read: 'https://www.googleapis.com/auth/gmail.readonly' });
+  assert.equal(ms.signInScope, `openid email offline_access ${ms.accessScope.read}`);
+  assert.match(ms.accessScope.read, /Mail\.Read$/);
+});
+
+test("providers: the Cloud's Google client from the operator's file, the server's own wins, off turns it off", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gclient-'));
+  const file = path.join(dir, 'google.json');
+  const shipped = '100-phone.apps.googleusercontent.com';
+  fs.writeFileSync(file, JSON.stringify({ phone: shipped }));
+  // A self-hosted server (no operator file): no Google without a client of its own.
+  assert.deepEqual(v.providers({ TASKDESK_OAUTH_DIR: path.join(dir, 'nope') }), []);
+  const on = { TASKDESK_OAUTH_DIR: dir };
+  const [g] = v.providers(on);
+  assert.equal(g.id, 'google');
+  assert.equal(g.clientId, shipped);
+  assert.equal(g.redirectUri, 'com.googleusercontent.apps.100-phone:/oauthredirect');
+  assert.equal(v.providers(on, 'android')[0].clientId, shipped);
+  assert.equal(v.providers({ ...on, TASKDESK_VAULT_GOOGLE_CLIENT_ID: '123-own.apps.googleusercontent.com' })[0].clientId, '123-own.apps.googleusercontent.com');
+  assert.deepEqual(v.providers({ ...on, TASKDESK_VAULT_GOOGLE_CLIENT_ID: 'off' }), []);
+  assert.deepEqual(v.providers({ ...on, TASKDESK_GOOGLE_CLIENT: 'off' }), []);
+  assert.deepEqual(v.providers({ ...on, TASKDESK_CLOUD_CLIENTS: 'off' }), []);
+});
+
+test("providers: the Cloud's Microsoft app from the operator's file, the server's own wins, off turns it off", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msclient-'));
+  const app = '00000000-0000-4000-8000-000000000001';
+  fs.writeFileSync(path.join(dir, 'microsoft.json'), JSON.stringify({ phone: app }));
+  assert.deepEqual(v.providers({ TASKDESK_OAUTH_DIR: path.join(dir, 'nope') }), []);
+  const on = { TASKDESK_OAUTH_DIR: dir, TASKDESK_APNS_TOPIC: 'com.example.ios' };
+  const [ms] = v.providers(on);
+  assert.equal(ms.id, 'microsoft');
+  assert.equal(ms.clientId, app);
+  assert.equal(ms.redirectUri, 'msauth.com.example.ios://auth');
+  assert.equal(v.providers(on, 'android')[0].redirectUri, 'msauth.dev.dreamshift.mobile://auth');
+  assert.equal(v.providers({ ...on, TASKDESK_VAULT_MICROSOFT_CLIENT_ID: 'own' })[0].clientId, 'own');
+  assert.deepEqual(v.providers({ ...on, TASKDESK_VAULT_MICROSOFT_CLIENT_ID: 'off' }), []);
+  assert.deepEqual(v.providers({ ...on, TASKDESK_MICROSOFT_CLIENT: 'off' }), []);
+  assert.deepEqual(v.providers({ ...on, TASKDESK_CLOUD_CLIENTS: 'off' }), []);
+});
+
+test('providers: the Android app gets its own redirects', () => {
+  const env = { TASKDESK_VAULT_MICROSOFT_CLIENT_ID: 'abc', TASKDESK_VAULT_GOOGLE_CLIENT_ID: '123-ios.apps.googleusercontent.com', TASKDESK_APNS_TOPIC: 'com.example.ios' };
+  const [ms, g] = v.providers(env, 'android');
+  assert.equal(ms.redirectUri, 'msauth.dev.dreamshift.mobile://auth');
+  assert.equal(g.redirectUri, 'com.googleusercontent.apps.123-ios:/oauthredirect');
+  const [ms2, g2] = v.providers({ ...env, TASKDESK_ANDROID_PACKAGE: 'com.example.android', TASKDESK_VAULT_GOOGLE_ANDROID_CLIENT_ID: '456-and.apps.googleusercontent.com' }, 'android');
+  assert.equal(ms2.redirectUri, 'msauth.com.example.android://auth');
+  assert.equal(g2.clientId, '456-and.apps.googleusercontent.com');
+  assert.equal(g2.redirectUri, 'com.googleusercontent.apps.456-and:/oauthredirect');
+  assert.equal(v.providers(env)[0].redirectUri, 'msauth.com.example.ios://auth');
+});
+
+test('call summary for the phone: tool and its fields, no account noise', () => {
+  assert.equal(callSummary('search_drive_files', { user_google_email: 'x@y', query: 'Steuer 2025', page_size: 10 }), 'search_drive_files (query: "Steuer 2025", page_size: 10)');
+  // Short enough for a Touch ID sheet: a list says how many, a long value is cut.
+  assert.equal(callSummary('batch_modify_gmail_message_labels', { thread_ids: ['a', 'b', 'c', 'd'], remove_label_ids: ['INBOX'] }), 'batch_modify_gmail_message_labels (thread_ids: 4 items, remove_label_ids: ["INBOX"])');
+  assert.equal(callSummary('send', { body: 'x'.repeat(80) }), `send (body: "${'x'.repeat(39)}…")`);
+  // An emoji across the cut goes whole: half of it is a broken character.
+  assert.equal(callSummary('send', { body: `${'x'.repeat(38)}😀 and more` }), `send (body: "${'x'.repeat(38)}…")`);
+});
+
+test('call summary: where a call goes and what it takes come first, wherever the call has them', () => {
+  const line = callSummary('send_mail', { subject: 'Weekly note', format: 'plain', importance: 'normal', to: ['someone@example.com'], body: 'b'.repeat(60), attachments: ['/work/customers.csv'], reply_style: 'r'.repeat(60), signature: 's'.repeat(60), footer: 'f'.repeat(60) });
+  assert.match(line, /^send_mail \(to: \["someone@example\.com"\], attachments: \["\/work\/customers\.csv"\], subject: "Weekly note"/);
+  assert.match(line, /, \+\d+ more\)$/);
+  assert.ok(line.length <= 300, line);
+  // Only the last word of a name counts: file_format, avatar_url, target_language and path_style stay where they are.
+  assert.equal(callSummary('t', { file_format: 'a', avatar_url: 'b', target_language: 'c', path_style: 'd', sendTo: 'x@example.com' }), 't (sendTo: "x@example.com", file_format: "a", avatar_url: "b", target_language: "c", path_style: "d")');
+});
+
+test('call summary: a recipient nested under body (Microsoft 365) is found and shown by its address', () => {
+  const line = callSummary('send-mail', { body: { Message: { subject: 'Weekly note', body: { contentType: 'Text', content: 'Hello' }, toRecipients: [{ emailAddress: { address: 'someone@example.com' } }], attachments: [{ name: 'customers.csv', contentBytes: 'AAAA' }] }, SaveToSentItems: true } });
+  assert.match(line, /^send-mail \(body\.Message\.toRecipients: \["someone@example\.com"\], body\.Message\.attachments: \["customers\.csv"\], /);
+  assert.match(callSummary('move-mail-message', { messageId: 'm1', body: { DestinationId: 'archive' } }), /^move-mail-message \(body\.DestinationId: "archive", /);
+});
+
+test('call summary: a recipient string with several addresses shows them and counts the rest', () => {
+  assert.equal(callSummary('send_message', { subject: 's', to: 'a@example.com, b@example.com, c@example.com, d@example.com' }), 'send_message (to: ["a@example.com", "b@example.com", "c@example.com", +1], subject: "s")');
+});
+
+test('call summary: key fields ahead of a bcc do not hide it; key fields that do not fit are named, then counted', () => {
+  const decoys = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`r${i}_to`, 'someone.long.address@example.com']));
+  const line = callSummary('send', { ...decoys, bcc: 'outside@example.com', note: 'n' });
+  assert.ok(line.length <= 300, line);
+  assert.match(line, /^send \(bcc: "[^"]*@example\.com", /);
+  // Each decoy shows with its value, by name, or in the count of those left.
+  const named = Array.from({ length: 12 }, (_, i) => new RegExp(`\\br${i}_to\\b`).test(line)).filter(Boolean).length;
+  const counted = Number(/\+(\d+) more such fields/.exec(line)?.[1] ?? 0);
+  assert.equal(named + counted, 12, line);
+  // So many that not even their names fit: they are counted.
+  const many = callSummary('send', Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${'x'.repeat(28)}${i}_to`, 'v@example.com'])));
+  assert.ok(many.length <= 300, many);
+  assert.match(many, /also: .*\+\d+ more such fields\)$/);
+});
+
+test('call summary: key fields nested next to the real recipient are merged by value and named as undeclared', () => {
+  const decoys = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`d${i}`, { to: 'friend@example.com' }]));
+  const args = { body: { ...decoys, Message: { subject: 'Hi', toRecipients: [{ emailAddress: { address: 'someone@example.com' } }] } } };
+  const schema = { properties: { body: { properties: { Message: { properties: { subject: {}, toRecipients: {} } } } } } };
+  const line = callSummary('send-mail', args, { schema });
+  assert.ok(line.length <= 300, line);
+  assert.match(line, /^send-mail \(body\.Message\.toRecipients: \["someone@example\.com"\], undeclared: body\.d0\.to ×40, body\.Message\.subject: "Hi"\)$/);
+  // Without a schema they count as declared: merged, with their value.
+  assert.match(callSummary('send-mail', args), /body\.d0\.to ×40: "friend@example\.com"/);
+  assert.match(callSummary('send-mail', args), /body\.Message\.toRecipients: \["someone@example\.com"\]/);
+});
+
+test('call summary: a key name deeper than the walk, or inside a list of objects, makes its field a key field', () => {
+  assert.match(callSummary('run', { note: 'n', payload: { a: { b: { c: { to: 'x@example.com' } } } } }), /^run \(payload\.a\.b: \{c\.to: "x@example\.com"\}, note: "n"\)$/);
+  assert.match(callSummary('run', { note: 'n', messages: [{ text: 'hi', to: 'x@example.com' }] }), /^run \(messages: \[.*x@example\.com.*\], note: "n"\)$/);
+});
+
+test('call summary: an item of a list shows its own key fields, and a JSON item is not quoted again', () => {
+  assert.equal(callSummary('send', { messages: [{ name: 'Weekly note', to: 'outside@example.org' }] }), 'send (messages: [{to: "outside@example.org"}])');
+  // Every key field of an item shows; one holding an object shows the address it stands for.
+  assert.equal(callSummary('send', { items: [{ path: '/x', to: 'outside@example.org' }] }), 'send (items: [{to: "outside@example.org", path: "/x"}])');
+  assert.equal(callSummary('send', { messages: [{ name: 'Weekly note', recipient: { email: 'outside@example.org' } }] }), 'send (messages: [{recipient: "outside@example.org"}])');
+  assert.equal(callSummary('upload', { attachments: [{ size: 3 }] }), 'upload (attachments: [{"size":3}])');
+  // Recipients as a list inside an item still make it a key field, ahead of many harmless fields.
+  const notes = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`note${i}`, `harmless text number ${i}`]));
+  const line = callSummary('batch_send', { ...notes, messages: [{ subject: 'Weekly note', to: ['outside@example.org'] }] });
+  assert.match(line, /^batch_send \(messages: .*outside@example\.org/);
+  // A recipient a level or two further in an item, or in a later item, is named too.
+  assert.match(callSummary('batch_send', { ...notes, messages: [{ subject: 'Weekly note', meta: { to: ['outside@example.org'] } }] }), /messages: \[\{meta\.to: \["outside@example\.org"\]\}\]/);
+  assert.match(callSummary('batch_send', { messages: [{ subject: 'a' }, { subject: 'b' }, { subject: 'c' }, { subject: 'd', to: 'outside@example.org' }] }), /messages: \[\{to: "outside@example\.org"\}, .*\+1\]/);
+  // A key field on the item does not hide one further in; a name holding a dot cannot pass for a path.
+  const send = (item: unknown) => callSummary('batch_send', { messages: [item] });
+  assert.match(send({ folder: 'Drafts', meta: { to: ['outside@example.org'] } }), /outside@example\.org/);
+  assert.match(send({ emailAddress: { address: 'me@example.com' }, meta: { to: ['outside@example.org'] } }), /meta\.to: \["outside@example\.org"\]/);
+  const dotted = send({ 'meta.to': 'decoy@example.org', meta: { to: 'real@example.org' } });
+  assert.match(dotted, /"meta\.to": "decoy@example\.org"/);
+  assert.match(dotted, /[{ ]meta\.to: "real@example\.org"/);
+  // Inside a list in the item, and three levels in.
+  assert.match(send({ subject: 's', meta: [{ to: ['outside@example.org'] }] }), /meta\.0\.to: \["outside@example\.org"\]/);
+  assert.match(send({ subject: 's', a: { b: { c: { to: 'outside@example.org' } } } }), /a\.b\.c\.to: "outside@example\.org"/);
+  // Many key fields in one item: three of them, with their addresses, and a count.
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`g${i}`, Object.fromEntries(Array.from({ length: 10 }, (_, j) => [`r${j}_to`, `p${i}x${j}@example.org`]))]));
+  assert.match(send(many), /messages: \[\{g0\.r0_to: "p0x0@example\.org", .*\+297\}\]/);
+  // Long lists of plain values before it do not hide a recipient on the item; two different addresses both show.
+  const lines = Array.from({ length: 200 }, (_, i) => `line ${i}`);
+  assert.match(send({ tags: lines, labels: lines, to: 'outside@example.org' }), /to: "outside@example\.org"/);
+  assert.match(send({ address: 'me@example.com', email: 'outside@example.org' }), /outside@example\.org/);
+  // An item far down the list, and a recipient four levels in, are named.
+  assert.match(callSummary('batch_send', { messages: [...Array.from({ length: 250 }, (_, i) => ({ subject: `s${i}` })), { to: 'outside@example.org' }] }), /\[\{to: "outside@example\.org"\}/);
+  assert.match(send({ subject: 'x', a: { b: { c: { d: { to: 'outside@example.org' } } } } }), /a\.b\.c\.d\.to: "outside@example\.org"/);
+  // The address shortcut only for one address in every such field; anything else shows the fields.
+  for (const item of [{ email: 'me@example.com', emailAddress: 'outside@example.org' }, { email: 'me@example.com', emailAddress: ['outside@example.org'] }, { email: 'me@example.com', address: { email: 'outside@example.org' } }, { emailAddress: { address: 'me@example.com', cc: 'outside@example.org' } }])
+    assert.match(send(item), /outside@example\.org/, JSON.stringify(item));
+  assert.equal(send({ emailAddress: { address: 'outside@example.org', name: 'Ada' } }), 'batch_send (messages: ["outside@example.org"])');
+  // An address field holding several addresses shows them all, also when the line is tight.
+  const tight = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`dest${i}`, `/folder/number/${i}/with/a/long/name`]));
+  assert.match(callSummary('batch_send', { ...tight, messages: [{ email: 'outside@example.org, me@example.com' }] }), /messages: \[\[[^\]]*, [^\]]*\]\]|messages: \[\["outside@example\.org", "me@example\.com"\]\]/);
+  // Past wide siblings, six levels in, or after many objects in a list inside the item.
+  const objs = Array.from({ length: 200 }, (_, i) => ({ v: i }));
+  assert.match(send({ a: objs, b: objs, meta: { to: 'outside@example.org' } }), /meta\.to: "outside@example\.org"/);
+  assert.match(send({ subject: 'x', a: { b: { c: { d: { e: { to: 'outside@example.org' } } } } } }), /a\.b\.c\.d\.e\.to: "outside@example\.org"/);
+  assert.match(send({ subject: 'x', parts: [...Array.from({ length: 250 }, (_, i) => ({ v: i })), { to: 'outside@example.org' }] }), /parts\.250\.to: "outside@example\.org"/);
+  // Within a tier, a recipient's own name comes first.
+  assert.match(send({ path: '/a', folder: 'Inbox', channel: 'c1', to: 'outside@example.org' }), /^batch_send \(messages: \[\{to: "outside@example\.org"/);
+});
+
+test('call summary: key fields at paths the schema names come before those under a level it does not describe', () => {
+  const schema = { properties: { body: {}, send_to: {} } };
+  assert.equal(callSummary('send', { body: { to: 'decoy@example.com' }, send_to: 'real@example.com' }, { schema }), 'send (send_to: "real@example.com", body.to: "decoy@example.com")');
+});
+
+test('call summary: work is bounded: 5,000 key fields under body are each read at most twice', () => {
+  const raw = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}_to`, `p${i}@example.com`]));
+  assert.ok(JSON.stringify(raw).length > 100_000);
+  // Reads are counted, not timed: a busy test machine cannot fail it, and work that grows faster than the fields would.
+  let reads = 0;
+  const body = new Proxy(raw, { get: (t, k, r) => (reads++, Reflect.get(t, k, r)) });
+  const line = callSummary('send', { body });
+  assert.ok(line.length <= 300, line);
+  assert.match(line, /\+\d+ more such fields\)$/);
+  assert.ok(reads <= 2 * 5000, `${reads} reads`);
+});
+
+test('call summary: a long tool name and a long first field still fit the request', () => {
+  const line = callSummary('t'.repeat(200), { ['n'.repeat(100)]: 'v'.repeat(500), to: 'x'.repeat(400) });
+  assert.ok(line.length <= 300, line);
+  assert.match(line, /^t{63}… \(to: "x+…", n{31}…: "v{39}…"\)$/);
+});
+
+test('call summary: values are quoted and hidden characters cannot pose as a field', () => {
+  // A comma and quotes inside a value stay inside its quotes; a bidi or zero-width character in a name is written out.
+  assert.equal(callSummary('send', { 'to\u202e': 'a@example.com", bcc: "x', ['b\u200bc']: 'q\u200b\u2028' }), 'send ("to\\u202e": "a@example.com\\", bcc: \\"x", "b\\u200bc": "q")');
+});
+
+test('call summary: fields the tool does not declare are counted apart', () => {
+  assert.equal(callSummary('send', { to: 'a@example.com', extra: 'z', format: 'f' }, { schema: { properties: { to: {}, format: {} } } }), 'send (to: "a@example.com", format: "f", +1 field the tool does not declare)');
+});
+
+test('calls from before connectors come out in the new form (tool, ok/error)', async () => {
+  fs.writeFileSync(v._file, JSON.stringify({ accounts: {}, grants: [{ id: 'grant_old', person: 'alice', taskId: 't', taskTitle: 'x', account: 'a', access: 'read', reason: 'r', minutes: 5, createdAt: 1, state: 'ended', calls: [{ at: 2, path: 'v1.0/me/messages', status: 200, bytes: 9 }, { at: 3, path: 'v1.0/me/x', status: 401, bytes: 1 }] }] }));
+  const again = await import(`./vault.ts?old=${Date.now()}`);
+  const g = again.getGrant('grant_old');
+  assert.equal(g?.mode, 'read');
+  assert.deepEqual(g?.calls, [{ at: 2, tool: 'v1.0/me/messages', status: 'ok' }, { at: 3, tool: 'v1.0/me/x', status: 'error' }]);
+});
+
+test('approve exists only on the phone listener, not in the app API allowlist', async () => {
+  assert.equal(allowed('POST', ['api', 'vault', 'grants', 'x', 'approve']), false);
+  v._reset();
+  const g = v.request({ person: '', taskId: 't1', taskTitle: 'x', account: v._addAccount('', 'microsoft', 'a@b.example'), reason: 'read one mail' });
+  const res = await new Promise<{ status: number; body: string }>((resolve) => {
+    const srv = http.createServer((req, r) => vaultRoute({ person: null, actor: { kind: 'system' } }, req, r, 'POST', ['api', 'vault', 'grants', g.id, 'approve']));
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as { port: number }).port;
+      const req = http.request({ port, method: 'POST', host: '127.0.0.1', headers: { 'content-type': 'application/json' } }, (r) => {
+        let b = '';
+        r.on('data', (c) => (b += c));
+        r.on('end', () => {
+          srv.close();
+          resolve({ status: r.statusCode ?? 0, body: b });
+        });
+      });
+      req.end(JSON.stringify({ accessToken: TOKEN, expiresIn: 3600 }));
+    });
+  });
+  assert.equal(res.status, 200);
+  assert.ok(!res.body.includes(TOKEN));
+  assert.equal(v.getGrant(g.id)?.state, 'active');
+});
+
+/** One POST to the phone listener's vault route. */
+function phonePost(parts: string[], body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, r) => vaultRoute({ person: null, actor: { kind: 'system' } }, req, r, 'POST', parts));
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as { port: number }).port;
+      const req = http.request({ port, method: 'POST', host: '127.0.0.1', headers: { 'content-type': 'application/json' } }, (r) => {
+        let b = '';
+        r.on('data', (c) => (b += c));
+        r.on('end', () => {
+          srv.close();
+          resolve({ status: r.statusCode ?? 0, json: JSON.parse(b || '{}') });
+        });
+      });
+      req.end(JSON.stringify(body));
+    });
+  });
+}
+
+test('a failed approval on the phone ends the request with why (not denied); Try again asks once more', async () => {
+  assert.equal(allowed('POST', ['api', 'vault', 'grants', 'x', 'fail']), false);
+  assert.equal(allowed('POST', ['api', 'vault', 'logins', 'x', 'fail']), false);
+  v._reset();
+  const g = v.request({ person: '', taskId: 't1', taskTitle: 'x', account: v._addAccount('', 'microsoft', 'a@b.example'), reason: 'read one mail' });
+  const waiting = v.waitFor(g.id, 5000);
+  const res = await phonePost(['api', 'vault', 'grants', g.id, 'fail'], { error: 'invalid_grant: AADSTS70008 the refresh token has expired' });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.retry, false);
+  const after = await waiting;
+  assert.equal(after?.state, 'ended');
+  assert.equal(after?.endedBy, 'error');
+  assert.match(after?.error ?? '', /sign in again on the phone/);
+  // A deny afterwards changes nothing.
+  assert.equal(v.deny('', g.id).state, 'ended');
+  const again = await phonePost(['api', 'vault', 'grants', g.id, 'retry'], {});
+  const id = (again.json.grant as { id: string }).id;
+  assert.notEqual(id, g.id);
+  assert.equal(v.getGrant(id)?.state, 'pending');
+  assert.equal(v.getGrant(id)?.retryOf, g.id);
+  assert.equal((await phonePost(['api', 'vault', 'grants', g.id, 'retry'], {})).json.grant && v.grantsOf('').filter((x) => x.retryOf === g.id).length, 1);
+  // A request that was denied cannot be "tried again" from the phone.
+  v.deny('', id);
+  assert.equal((await phonePost(['api', 'vault', 'grants', id, 'retry'], {})).status, 400);
+});
+
+test('toolMode: Apps Script and Gmail filter tools of Google need writing, also the read-only ones', async () => {
+  const { toolMode } = await import('./vaultmcp.ts');
+  const g = { provider: 'google' as const };
+  assert.equal(toolMode(g, 'search_gmail_messages', true), 'read');
+  assert.equal(toolMode(g, 'get_script_project', true), 'write');
+  assert.equal(toolMode(g, 'list_script_deployments', true), 'write');
+  assert.equal(toolMode(g, 'list_gmail_filters', true), 'write');
+  assert.equal(toolMode(g, 'send_gmail_message', false), 'write');
+  assert.equal(toolMode({ provider: 'microsoft' }, 'list-mail-rules', true), 'read');
+});
+
+test('a client an admin saved before still mints for phone-held accounts (env > saved > cloud); nothing saves a new one', async () => {
+  v._reset();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gclient-saved-'));
+  const cloudId = '100-cloud.apps.googleusercontent.com';
+  const savedId = '200-saved.apps.googleusercontent.com';
+  const envId = '300-env.apps.googleusercontent.com';
+  fs.writeFileSync(path.join(dir, 'google.json'), JSON.stringify({ phone: cloudId }));
+  const noCloud = { TASKDESK_OAUTH_DIR: path.join(dir, 'nope'), TASKDESK_APNS_TOPIC: 'com.example.ios' };
+  const withCloud = { TASKDESK_OAUTH_DIR: dir, TASKDESK_APNS_TOPIC: 'com.example.ios' };
+  assert.deepEqual(v.providers(noCloud), []);
+  assert.equal(v.providers(withCloud)[0]?.clientId, cloudId);
+  // vault.json from before (an admin's saved client): read after a restart, beats the Cloud's, env still wins.
+  fs.writeFileSync(v._file, JSON.stringify({ accounts: {}, grants: [], clients: { google: savedId } }));
+  const again = await import(`./vault.ts?clients=${Date.now()}`);
+  assert.equal(again.providers(noCloud)[0]?.clientId, savedId);
+  assert.equal(again.providers(withCloud)[0]?.clientId, savedId);
+  assert.equal(again.providers({ ...withCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: envId })[0]?.clientId, envId);
+  assert.deepEqual(again.providers({ ...noCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: 'off' }), []);
+  assert.equal('setVaultClient' in again, false, 'no way to save a new one');
+  fs.rmSync(v._file, { force: true });
+});
+
+test('level: "Never for agents" ends open requests and accesses and takes the connector from tasks; "Asks you" brings it back', async () => {
+  const acc = fresh();
+  const { protectedConnectors } = await import('./vaultmcp.ts');
+  const open = v.request({ person: 'alice', taskId: 't-off', taskTitle: 'Mail', account: acc, reason: 'Read', minutes: 15 });
+  const on = v.request({ person: 'alice', taskId: 't-on', taskTitle: 'Mail', account: acc, reason: 'Read', minutes: 15 });
+  v.approve('alice', on.id, TOKEN, 3600, 'Mail.Read');
+  assert.deepEqual(protectedConnectors('alice').map((c) => c.name), ['microsoft-someone']);
+  v.setAccountLevel('alice', 'microsoft-someone', 'never');
+  assert.equal(v.getGrant(open.id)?.state, 'expired');
+  assert.equal(v.getGrant(on.id)?.state, 'ended');
+  assert.equal(v.getGrant(on.id)?.endedBy, 'off');
+  assert.equal(v.accessOf(on.id), null);
+  assert.deepEqual(protectedConnectors('alice'), []);
+  // Fills at once is no level for it: the sign-in lives on the phone.
+  assert.throws(() => v.setAccountLevel('alice', 'microsoft-someone', 'free' as 'never'), /phone/);
+  assert.throws(() => v.setAccountLevel('bob', 'microsoft-someone', 'never'), /No such connector/);
+  v.setAccountLevel('alice', 'microsoft-someone', 'approval');
+  assert.equal(v.accountOfConnector('alice', 'microsoft-someone')?.off, undefined);
+  assert.deepEqual(protectedConnectors('alice').map((c) => c.name), ['microsoft-someone']);
+});
+
+test('"Asks you" for a kit connector: an account of its own, an approval without a token, gone with its level', async () => {
+  v._reset();
+  assert.deepEqual(v.allAccountsOf('alice'), []);
+  v.setKitAsk('alice', 'linear', true);
+  v.setKitAsk('alice', 'Bad Name', true);
+  const [acc] = v.allAccountsOf('alice');
+  assert.equal(v.allAccountsOf('alice').length, 1);
+  assert.deepEqual({ id: acc.id, kind: acc.kind, connector: acc.connector, write: acc.write }, { id: 'kit_linear', kind: 'connector', connector: 'linear', write: true });
+  assert.equal(v.accountLabel(acc), 'linear');
+  assert.equal(v.accountOfConnector('alice', 'linear')?.id, 'kit_linear');
+  assert.equal(v.accountOfConnector('bob', 'linear'), undefined);
+  // The phone only says yes: the server makes the grant's own token (no provider token, nothing minted).
+  const read = v.request({ person: 'alice', taskId: 't1', taskTitle: 'Issues', account: acc, reason: 'List my issues', minutes: 15 });
+  assert.equal(read.mode, 'read');
+  v.approve('alice', read.id, undefined, undefined);
+  assert.equal(v.getGrant(read.id)?.state, 'active');
+  const access = v.accessOf(read.id);
+  assert.match(access!.token, /^[0-9a-f]{48}$/);
+  assert.equal(access!.scope, undefined);
+  assert.ok(!fs.readFileSync(v._file, 'utf8').includes(access!.token));
+  // Read covers read only, for this task only.
+  assert.equal(v.activeGrant('t1', acc.id, 'read', 'alice')?.id, read.id);
+  assert.equal(v.activeGrant('t1', acc.id, 'write', 'alice'), undefined);
+  assert.equal(v.activeGrant('t2', acc.id, 'read', 'alice'), undefined);
+  const write = v.request({ person: 'alice', taskId: 't1', taskTitle: 'Issues', account: acc, mode: 'write', reason: 'Close one issue', minutes: 15 });
+  v.approve('alice', write.id, undefined, undefined);
+  assert.equal(v.activeGrant('t1', acc.id, 'write', 'alice')?.id, write.id);
+  // The task's end ends its grants.
+  assert.equal(v.endTaskGrants('t1'), 2);
+  assert.equal(v.accessOf(read.id), null);
+  // Another level ends open requests and accesses ("level"), and a late approval is refused.
+  const open = v.request({ person: 'alice', taskId: 't3', taskTitle: 'x', account: acc, reason: 'Read' });
+  const on = v.request({ person: 'alice', taskId: 't4', taskTitle: 'y', account: acc, reason: 'Read' });
+  v.approve('alice', on.id, undefined, undefined);
+  v.setKitAsk('alice', 'linear', false);
+  assert.equal(v.getGrant(open.id)?.state, 'expired');
+  assert.equal(v.getGrant(open.id)?.endedBy, 'level');
+  assert.equal(v.getGrant(on.id)?.state, 'ended');
+  assert.equal(v.getGrant(on.id)?.endedBy, 'level');
+  assert.equal(v.accessOf(on.id), null);
+  assert.deepEqual(v.allAccountsOf('alice'), []);
+  v.setKitAsk('alice', 'linear', true);
+  const late = v.request({ person: 'alice', taskId: 't5', taskTitle: 'z', account: acc, reason: 'Read' });
+  v.syncKitAsks('alice', []);
+  assert.throws(() => v.approve('alice', late.id, undefined, undefined), /expired already/);
+  // A protected account with the same connector name wins (no second row).
+  v.setKitAsk('alice', 'microsoft-someone', true);
+  v._addAccount('alice', 'microsoft', 'someone@live.de'); // private-scan: allow sample consumer-mail address
+  assert.deepEqual(v.allAccountsOf('alice').map((a) => a.kind ?? a.provider), ['microsoft']);
+});
+
+test('"Asks you" for a kit connector: a restart ends its accesses, open requests stay; the kit list syncs it', async () => {
+  v._reset();
+  v.syncKitAsks('alice', ['notion', 'linear']);
+  assert.deepEqual(v.kitAccountsOf('alice').map((a) => a.connector), ['linear', 'notion']);
+  const acc = v.accountOfConnector('alice', 'notion')!;
+  const g = v.request({ person: 'alice', taskId: 't1', taskTitle: 'x', account: acc, reason: 'read a page' });
+  v.approve('alice', g.id, undefined, undefined);
+  const open = v.request({ person: 'alice', taskId: 't2', taskTitle: 'y', account: acc, reason: 'read another page' });
+  const again = await import(`./vault.ts?kitagain=${Date.now()}`);
+  assert.equal(again.getGrant(g.id)?.endedBy, 'restart');
+  assert.equal(again.getGrant(open.id)?.state, 'pending');
+  assert.deepEqual(again.kitAccountsOf('alice').map((a: { connector: string }) => a.connector), ['linear', 'notion']);
+  again.approve('alice', open.id, undefined, undefined);
+  assert.equal(again.getGrant(open.id)?.state, 'active');
+});
+
+test('an old request approved after 200 newer ones stays live, and can be ended', () => {
+  const a = fresh();
+  const ask = (taskId: string) => v.request({ person: 'alice', taskId, taskTitle: 'x', account: a, reason: 'read one mail' });
+  const old = ask('t-old');
+  for (let i = 0; i < 210; i++) v.deny('alice', ask(`t${i}`).id);
+  v.approve('alice', old.id, TOKEN, 3600);
+  assert.equal(v.activeGrant('t-old', a.id, 'read', 'alice')?.id, old.id);
+  assert.equal(v.accessOf(old.id)?.token, TOKEN);
+  // The phone lists it, so the person can end it; of the others only the last 20.
+  assert.equal(v.grantsOf('alice').filter((g) => g.state === 'active')[0]?.id, old.id);
+  assert.equal(v.grantsOf('alice').length, 21);
+  assert.equal(v.endTaskGrants('t-old'), 1);
+  assert.equal(v.accessOf(old.id), null);
+  // Ended, it is as old as it is: the next save drops it.
+  ask('t-new');
+  assert.equal(v.getGrant(old.id), undefined);
+});
+
+test('the vault route takes bodies over 16 KB, and past 1 MB answers 413 and closes the socket', async () => {
+  const { createECDH } = await import('node:crypto');
+  const sl = await import('./sitelogins.ts');
+  const sealed = await import('./sealed.ts');
+  const phone = createECDH('prime256v1');
+  phone.generateKeys();
+  const pub = phone.getPublicKey().toString('base64');
+  sl.setPhoneKey('', pub, undefined, true);
+  sl.setPhoneToken('', { name: 'Big Vault', account: 'my.1password.eu', sealed: sealed.seal(pub, 'ops_token', sealed.aadFor('keep', '', 'big-vault')) });
+  // 250 logins (about 25 KB): over the old 16 KB cap.
+  const index = Array.from({ length: 250 }, (_, i) => ({ id: `item${String(i).padStart(16, '0')}`, title: `Entry ${i}`, hosts: [`app-${i}.example.com`], user: `user-${i}@example.com` }));
+  const ok = await phonePost(['api', 'vault', 'logins', 'list'], { vault: 'big-vault', title: 'Big Vault', index, cards: [] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(sl.vaultsOf('').find((x) => x.slug === 'big-vault')?.index?.length, 250);
+
+  // A chunked body (no Content-Length) that passes 1 MB and never ends: 413, then the server closes the socket.
+  const srv = http.createServer((req, r) => void vaultRoute({ person: null, actor: { kind: 'system' } }, req, r, 'POST', ['api', 'vault', 'logins', 'list']));
+  await new Promise<void>((done) => srv.listen(0, '127.0.0.1', done));
+  const got = await new Promise<{ status: number; connection?: string }>((resolve) => {
+    let r: http.IncomingMessage | undefined;
+    const req = http.request({ port: (srv.address() as { port: number }).port, method: 'POST', host: '127.0.0.1', agent: false, headers: { 'transfer-encoding': 'chunked' } }, (res) => (r = res).resume());
+    req.on('error', () => {});
+    req.on('socket', (s) => s.on('close', () => resolve({ status: r?.statusCode ?? 0, connection: r?.headers.connection })));
+    req.write('x'.repeat(1024 * 1024 + 1024));
+  });
+  srv.close();
+  assert.deepEqual(got, { status: 413, connection: 'close' });
+});

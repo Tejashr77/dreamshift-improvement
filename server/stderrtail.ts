@@ -1,0 +1,40 @@
+/**
+ * The last part of a Claude Code process's stderr, for sessions Dreamshift starts with its own spawner (run as the owner
+ * on a shared server, over SSH on another place, on the person's computer). The Agent SDK keeps such a tail and puts
+ * it into its exit error (". stderr: …") only for a process it spawned itself; with spawnClaudeCodeProcess its error
+ * stays a bare "Claude Code process exited with code 1" and the reason was only in the service log. `withStderrTail`
+ * adds it in the SDK's own format, so the person sees why and crashRetryDelay treats it like the SDK's errors.
+ */
+import { clipEnd } from '../shared/text/clip.ts';
+import { scrubSecrets } from './secretmask.ts';
+import { stripAnsi } from '../web/ansi.ts';
+
+/** At most this many characters of stderr go into the error (the SDK keeps 2048; an error card needs less). */
+export const STDERR_TAIL_CHARS = 1000;
+
+
+export type StderrTail = { add: (chunk: string) => void; text: () => string };
+
+/** Collects a process's stderr, keeping only the last `max` characters, without color codes and keys. */
+export function stderrTail(max = STDERR_TAIL_CHARS): StderrTail {
+  let tail = '';
+  return {
+    add(chunk) {
+      tail = clipEnd(tail + chunk, 4 * max);
+    },
+    text() {
+      const clean = scrubSecrets(stripAnsi(tail)).trim();
+      return clean.length > max ? `…${clipEnd(clean, max).replace(/^\S*\s/, '')}` : clean;
+    },
+  };
+}
+
+/** A bare exit of the Claude Code process, as the SDK words it when it has no stderr. */
+export const BARE_EXIT = /^Claude Code process (exited with code \d+|terminated by signal \w+)\.?$/;
+
+/** The turn's error with the stderr tail added, like the SDK does; other errors and an empty tail stay as they are. */
+export function withStderrTail(error: string, tail: string | null | undefined): string {
+  const t = tail?.trim();
+  if (!t || !BARE_EXIT.test(error.trim())) return error;
+  return `${error.trim().replace(/\.$/, '')}. stderr: ${t}`;
+}

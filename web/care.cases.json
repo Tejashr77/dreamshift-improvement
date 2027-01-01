@@ -1,0 +1,81 @@
+{
+  "state": [
+    { "name": "open", "in": {}, "out": { "text": "Open", "tone": "warn" } },
+    { "name": "fixed", "in": { "fixedAt": 2 }, "out": { "text": "Fixed", "tone": "ok" } },
+    { "name": "fixed and reported", "in": { "fixedAt": 2, "report": { "at": 3, "via": "github" } }, "out": { "text": "Fixed · reported", "tone": "ok" } },
+    { "name": "a repair works on it", "in": { "repair": { "state": "started", "at": 2 } }, "out": { "text": "Repairing", "tone": "now" } },
+    { "name": "a repair waits", "in": { "repair": { "state": "queued", "at": 2 } }, "out": { "text": "Repair waits", "tone": "now" } },
+    { "name": "a dropped repair is open again", "in": { "repair": { "state": "dropped", "at": 2 } }, "out": { "text": "Open", "tone": "warn" } },
+    { "name": "reported upstream", "in": { "report": { "at": 3, "via": "private" } }, "out": { "text": "Reported", "tone": "muted" } },
+    { "name": "a repair beats the report", "in": { "repair": { "state": "started", "at": 2 }, "report": { "at": 3, "via": "github" } }, "out": { "text": "Repairing", "tone": "now" } }
+  ],
+  "kind": [
+    { "in": "run-failed", "out": "Run failed" },
+    { "in": "gate-error", "out": "Gate failed" },
+    { "in": "gate-timeout", "out": "Gate too slow" },
+    { "in": "paused", "out": "Job paused" },
+    { "in": "stuck", "out": "Bot stuck" },
+    { "in": "turn-error", "out": "Error" },
+    { "in": "something-new", "out": "something-new" }
+  ],
+  "update": [
+    { "name": "server: not set up", "in": { "mode": "server", "installed": false }, "out": { "text": "Not set up on this server (one root command, see General)", "warn": true } },
+    { "name": "server: the last update failed", "in": { "mode": "server", "installed": true, "auto": true, "state": "failed", "message": "git fetch" }, "out": { "text": "The last update failed: git fetch", "warn": true } },
+    { "name": "failed without a message", "in": { "mode": "server", "installed": true, "auto": true, "state": "failed" }, "out": { "text": "The last update failed", "warn": true } },
+    { "name": "server: automatic updates off", "in": { "mode": "server", "installed": true, "auto": false }, "out": { "text": "Automatic updates are off", "warn": true } },
+    { "name": "server: behind", "in": { "mode": "server", "installed": true, "auto": true, "version": { "behind": { "commits": 3, "stale": false } } }, "out": { "text": "3 changes behind", "warn": false } },
+    { "name": "server: far behind", "in": { "mode": "server", "installed": true, "auto": true, "version": { "behind": { "commits": 1, "stale": true } } }, "out": { "text": "1 change behind", "warn": true } },
+    { "name": "server: up to date on stable", "in": { "mode": "server", "installed": true, "auto": true, "channel": "stable", "state": "current" }, "out": { "text": "Up to date · automatic · stable", "warn": false } },
+    { "name": "server: trunk reads edge", "in": { "mode": "server", "installed": true, "auto": true, "channel": "trunk", "state": "current" }, "out": { "text": "Up to date · automatic · edge", "warn": false } },
+    { "name": "server: no channel known", "in": { "mode": "server", "installed": true, "auto": true }, "out": { "text": "Up to date · automatic", "warn": false } },
+    { "name": "computer: behind", "in": { "mode": "computer", "version": { "behind": { "commits": 1, "stale": false } } }, "out": { "text": "1 change behind; this computer updates within 5 minutes", "warn": false } },
+    { "name": "computer: up to date", "in": { "mode": "computer", "version": { "behind": { "commits": 0, "stale": false } } }, "out": { "text": "Up to date · automatic", "warn": false } }
+  ],
+  "nightly": [
+    { "name": "not here, with the reason", "in": { "available": false, "on": false, "taskId": null, "why": "Your server runs it" }, "now": 0, "out": "Your server runs it" },
+    { "name": "not here", "in": { "available": false, "on": false, "taskId": null }, "now": 0, "out": "Not on this install" },
+    { "name": "off", "in": { "available": true, "on": false, "taskId": null }, "now": 0, "out": "Off" },
+    { "name": "not run yet", "in": { "available": true, "on": true, "taskId": "t" }, "now": 0, "out": "Not run yet; every night at 03:30" },
+    { "name": "its summary, hours ago", "in": { "available": true, "on": true, "taskId": "t", "summary": "Up to date; 1 repaired.", "summaryAt": 18000000 }, "now": 36000000, "out": "5 h ago: Up to date; 1 repaired." },
+    { "name": "its summary, just now", "in": { "available": true, "on": true, "taskId": "t", "summary": "All good.", "summaryAt": 35000000 }, "now": 36000000, "out": "17 min ago: All good." },
+    { "name": "its summary, days ago", "in": { "available": true, "on": true, "taskId": "t", "summary": "All good.", "summaryAt": 1000 }, "now": 259201000, "out": "3 days ago: All good." },
+    { "name": "the last run without a summary", "in": { "available": true, "on": true, "taskId": "t", "lastRunAt": 1000, "last": "ok" }, "now": 7201000, "out": "2 h ago: ok" },
+    { "name": "the last run, nothing said", "in": { "available": true, "on": true, "taskId": "t", "lastRunAt": 1000 }, "now": 7201000, "out": "2 h ago" }
+  ],
+  "reports": [
+    { "id": "issue", "label": "Issue" },
+    { "id": "off", "label": "Off" }
+  ],
+  "devices": [
+    { "name": "server first, a phone on another channel", "in": [{ "id": "self", "kind": "server", "name": "box", "version": "0.4.0", "commit": "1ea5f97", "channel": "edge", "at": 1 }, { "id": "d1", "kind": "desktop", "name": "Desktop app on Mac", "version": "0.4.0", "build": 210, "channel": "edge", "at": 1 }, { "id": "ios", "kind": "iphone", "name": "iPhone", "build": 2000, "channels": ["stable"], "at": 1 }, { "id": "a", "kind": "android", "name": "Pixel", "build": 9, "at": 1 }], "out": [{ "title": "box", "what": "Server", "version": "0.4.0 · 1ea5f97", "channel": "Edge", "tone": "neutral", "mismatch": false }, { "title": "Desktop app on Mac", "what": "Desktop app", "version": "0.4.0 (build 210)", "channel": "Edge", "tone": "neutral", "mismatch": false }, { "title": "iPhone", "what": "Phone app (iPhone)", "version": "build 2000", "channel": "Stable", "tone": "ok", "mismatch": true }, { "title": "Pixel", "what": "Phone app (Android)", "version": "build 9", "channel": null, "tone": "outline", "mismatch": false }] },
+    { "name": "a phone build on two channels, one of them the server's", "in": [{ "id": "self", "kind": "server", "name": "box", "version": "0.4.0", "commit": "1ea5f97", "channel": "beta", "at": 1 }, { "id": "p1", "kind": "iphone", "name": "Ann's iPhone", "version": "0.4.0", "build": 2100, "channels": ["stable", "beta"], "at": 1 }, { "id": "m1", "kind": "computer", "name": "anns-mac", "version": "0.3.9", "commit": "abcdef1", "channel": "stable", "at": 1 }], "out": [{ "title": "box", "what": "Server", "version": "0.4.0 · 1ea5f97", "channel": "Beta", "tone": "now", "mismatch": false }, { "title": "Ann's iPhone", "what": "Phone app (iPhone)", "version": "0.4.0 (build 2100)", "channel": "Stable or Beta", "tone": "outline", "mismatch": false }, { "title": "anns-mac", "what": "Computer", "version": "0.3.9 · abcdef1", "channel": "Stable", "tone": "ok", "mismatch": true }] },
+    { "name": "a single computer: itself first, no server", "in": [{ "id": "self", "kind": "computer", "name": "anns-mac", "channel": "stable", "at": 1 }, { "id": "d2", "kind": "desktop", "name": "Desktop app on Windows", "version": "0.4.1", "channel": "stable", "at": 1 }], "out": [{ "title": "anns-mac", "what": "Computer", "version": "Unknown", "channel": "Stable", "tone": "ok", "mismatch": false }, { "title": "Desktop app on Windows", "what": "Desktop app", "version": "0.4.1", "channel": "Stable", "tone": "ok", "mismatch": false }] }
+  ],
+  "progress": [
+    { "name": "server: starting", "in": { "where": "server", "phase": "starting" }, "out": { "title": "Updating this server", "line": "Looking for the newest version…", "percent": 11, "moving": true, "tone": "busy", "steps": [{ "label": "Start", "state": "now" }, { "label": "Install", "state": "todo" }, { "label": "Restart", "state": "todo" }] } },
+    { "name": "server: waiting, with why", "in": { "where": "server", "phase": "waiting", "message": "2 chats working" }, "out": { "title": "Updating this server", "line": "Waiting for a moment without a working chat…", "detail": "2 chats working", "percent": 11, "moving": true, "tone": "busy", "steps": [{ "label": "Start", "state": "now" }, { "label": "Install", "state": "todo" }, { "label": "Restart", "state": "todo" }] } },
+    { "name": "server: installing", "in": { "where": "server", "phase": "installing", "version": "0.4.1" }, "out": { "title": "Updating this server 0.4.1", "line": "Installing packages…", "percent": 44.3, "moving": true, "tone": "busy", "steps": [{ "label": "Start", "state": "done" }, { "label": "Install", "state": "now" }, { "label": "Restart", "state": "todo" }] } },
+    { "name": "server: downloading with a percent", "in": { "where": "server", "phase": "downloading", "percent": 50 }, "out": { "title": "Updating this server", "line": "Downloading the new version…", "detail": "50 %", "percent": 50, "moving": false, "tone": "busy", "steps": [{ "label": "Start", "state": "done" }, { "label": "Install", "state": "now" }, { "label": "Restart", "state": "todo" }] } },
+    { "name": "server: restarting", "in": { "where": "server", "phase": "restarting" }, "out": { "title": "Updating this server", "line": "Restarting into the new version…", "percent": 77.7, "moving": true, "tone": "busy", "steps": [{ "label": "Start", "state": "done" }, { "label": "Install", "state": "done" }, { "label": "Restart", "state": "now" }] } },
+    { "name": "server: updated", "in": { "where": "server", "phase": "ready", "version": "0.4.1" }, "out": { "title": "Updated 0.4.1", "line": "The new version loads in a moment", "percent": 100, "moving": false, "tone": "done", "steps": [{ "label": "Start", "state": "done" }, { "label": "Install", "state": "done" }, { "label": "Restart", "state": "done" }] } },
+    { "name": "server: up to date", "in": { "where": "server", "phase": "latest" }, "out": { "title": "Up to date", "line": "Dreamshift is up to date on this server", "percent": 100, "moving": false, "tone": "done", "steps": [{ "label": "Start", "state": "done" }, { "label": "Install", "state": "done" }, { "label": "Restart", "state": "done" }] } },
+    { "name": "server: failed", "in": { "where": "server", "phase": "failed", "message": "git fetch failed" }, "out": { "title": "Update failed", "line": "The update stopped", "detail": "git fetch failed", "percent": 100, "moving": false, "tone": "failed", "steps": [{ "label": "Start", "state": "todo" }, { "label": "Install", "state": "todo" }, { "label": "Restart", "state": "todo" }] } },
+    { "name": "mac: download percent", "in": { "where": "mac", "phase": "downloading", "percent": 40 }, "out": { "title": "Updating this computer", "line": "Downloading the new version…", "detail": "40 %", "percent": 8, "moving": false, "tone": "busy", "steps": [{ "label": "Download", "state": "now" }, { "label": "Install", "state": "todo" }, { "label": "Build", "state": "todo" }, { "label": "Restart", "state": "todo" }, { "label": "Finish", "state": "todo" }] } },
+    { "name": "windows: bytes", "in": { "where": "windows", "phase": "downloading", "received": 52428800, "total": 104857600 }, "out": { "title": "Updating this computer", "line": "Downloading the new version…", "detail": "50 MB of 100 MB", "percent": 50, "moving": false, "tone": "busy", "steps": [{ "label": "Check", "state": "done" }, { "label": "Download", "state": "now" }, { "label": "Restart", "state": "todo" }] } }
+  ],
+  "feed": [
+    { "name": "no answer yet", "in": { "s": null, "askedAt": 1000 }, "out": { "phase": "starting" } },
+    { "name": "the request is pending", "in": { "s": { "pending": true, "state": "current" }, "askedAt": 1000 }, "out": { "phase": "starting" } },
+    { "name": "unreachable: the service restarts", "in": { "s": null, "askedAt": 1000, "unreachable": true }, "out": { "phase": "restarting" } },
+    { "name": "it waits for working tasks", "in": { "s": { "state": "waiting", "working": 2 }, "askedAt": 1000 }, "out": { "phase": "waiting", "message": "2 chats working" } },
+    { "name": "it waits, one task", "in": { "s": { "state": "waiting", "working": 1 }, "askedAt": 1000 }, "out": { "phase": "waiting", "message": "1 chat working" } },
+    { "name": "it installs", "in": { "s": { "state": "updating", "message": "pnpm install" }, "askedAt": 1000 }, "out": { "phase": "installing", "message": "pnpm install" } },
+    { "name": "updated after the ask", "in": { "s": { "state": "updated", "updatedAt": 5000, "checkedAt": 5000 }, "askedAt": 1000 }, "out": { "phase": "ready" } },
+    { "name": "an old update before the ask is no answer", "in": { "s": { "state": "updated", "updatedAt": 500, "checkedAt": 500 }, "askedAt": 10000 }, "out": { "phase": "starting" } },
+    { "name": "up to date after the ask", "in": { "s": { "state": "current", "checkedAt": 5000 }, "askedAt": 1000 }, "out": { "phase": "latest" } },
+    { "name": "failed after the ask", "in": { "s": { "state": "failed", "checkedAt": 5000, "message": "git fetch" }, "askedAt": 1000 }, "out": { "phase": "failed", "message": "git fetch" } },
+    { "name": "another commit runs: installed", "in": { "s": { "state": "current", "running": "bbbbbbb", "checkedAt": 1 }, "askedAt": 99999, "before": { "running": "aaaaaaa", "checkedAt": 1 } }, "out": { "phase": "ready" } },
+    { "name": "the server's own clock: a check after the ask", "in": { "s": { "state": "current", "running": "aaaaaaa", "checkedAt": 20 }, "askedAt": 99999, "before": { "running": "aaaaaaa", "checkedAt": 10 } }, "out": { "phase": "latest" } },
+    { "name": "the server's own clock: no check since", "in": { "s": { "state": "current", "running": "aaaaaaa", "checkedAt": 10 }, "askedAt": 1, "before": { "running": "aaaaaaa", "checkedAt": 10 } }, "out": { "phase": "starting" } }
+  ]
+}

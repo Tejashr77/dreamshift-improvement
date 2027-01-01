@@ -1,0 +1,60 @@
+/* scheduled: the Repeat picker (web/Repeat.tsx; New task's Repeat chip, the Scheduled page's Edit schedule) and the
+   Scheduled page's rows (web/TaskPages.tsx ScheduledPage). */
+.rp { width: 320px; }
+.rp-field label { font-size: inherit; font-weight: 400; color: inherit; }
+.pick.rp.right { left: auto; right: 0; transform: none; }
+.rp-kinds { max-height: none; }
+.rp-kinds .pick-row { cursor: pointer; }
+.rp-kinds .pick-row:hover, .rp-kinds .pick-row:focus-visible { background: var(--surface-hover); outline: none; }
+.rp-kinds .pick-row.on .pick-name { font-weight: 600; }
+.rp-key { margin-left: auto; min-width: 18px; text-align: center; font-size: var(--fs-2xs); color: var(--ink-faint); }
+.rp-kinds .pick-row.on .rp-key { margin-left: auto; }
+.rp-kinds .pick-row .pick-check { margin-left: 4px; }
+.rp-when { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+.rp-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 120px; min-width: 0; font-size: var(--fs-2xs); color: var(--ink-muted); }
+.rp-field.rp-wide { flex-basis: 100%; }
+.rp-field .select, .rp-field input { width: 100%; }
+.rp-field input.mono { font-family: var(--font-mono, ui-monospace, monospace); }
+.rp-foot { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.rp-sum { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--ink-muted); }
+.rp-sum.bad { color: var(--danger); }
+
+/* The Scheduled page: a table, one row per schedule. Columns Job (its state as a mark: a dot while it runs, a pause
+   icon when paused, the needs-you mark), Schedule (hidden when narrow), Next, Last (an icon: check reported, minus
+   nothing new, x failed, and the time; the report in the tooltip) and a menu with the row's actions. Chat, owner and
+   place are in the job name's tooltip. */
+.sch-top { display: flex; justify-content: flex-end; padding: 2px 4px 8px; }
+.sch-top .btn { display: inline-flex; align-items: center; gap: 6px; }
+.sch-top .btn svg { width: 16px; height: 16px; }
+.sch-list { container: sched / inline-size; }
+.sch-cols { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 128px 92px; column-gap: 12px; align-items: center; }
+.sch-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px 6px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-2xs); font-weight: 600; color: var(--ink-muted); }
+.sch-head .sch-cols { flex: 1; min-width: 0; padding: 0 6px 0 10px; }
+.sch-head .sch-job { padding-left: 24px; }
+.sch-more-sp { flex: none; width: 28px; }
+.sch-row { min-height: 44px; }
+.sch-row + .sch-row, .sch-head + .sch-row { box-shadow: 0 -0.5px 0 var(--line); }
+.tp-main.sch-cols { display: grid; align-items: center; padding-top: 8px; padding-bottom: 8px; }
+.tp-main.sch-cols > :first-child { margin-top: 0; }
+.sch-row.sel { background: var(--surface-hover); box-shadow: inset 2px 0 0 var(--ink-muted); }
+.sch-row.paused .tp-title { color: var(--ink-muted); }
+.sch-job { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sch-mark { flex: none; width: 16px; height: 20px; display: grid; place-items: center; }
+.sch-job .tp-title { min-width: 0; }
+.sch-sched, .sch-next, .sch-ago { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--ink-muted); }
+/* The next run's time is never cut off: it wraps onto two lines, the time with its AM/PM ("tomorrow\n3:00 AM"). */
+.sch-next { white-space: normal; overflow: visible; text-overflow: clip; text-wrap: balance; line-height: 1.25; }
+.sch-row.paused .sch-next { color: var(--ink-faint); }
+.sch-last { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--ink-muted); }
+.sch-ico { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--ink-muted); }
+.sch-ico svg { width: 12px; height: 12px; }
+.sch-ico.warn { color: var(--warn); }
+.sch-last.ok .sch-ico { color: var(--live); }
+.sch-last.bad .sch-ico, .sch-last.bad .sch-ago { color: var(--danger); }
+.sch-acts { flex: none; width: 28px; display: flex; align-items: center; justify-content: center; position: relative; }
+.sch-acts .icon-btn svg { width: 16px; height: 16px; }
+.sch-anchor { position: absolute; inset: 0; pointer-events: none; }
+@container sched (max-width: 560px) {
+  .sch-cols { grid-template-columns: minmax(0, 1fr) 96px 76px; column-gap: 8px; }
+  .sch-sched { display: none; }
+}

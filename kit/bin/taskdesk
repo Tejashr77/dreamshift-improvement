@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+// taskdesk: the old name of the command, which is called dreamshift now (the product is being renamed). It runs
+// kit/bin/dreamshift with the same arguments in this process until CLI_COMPAT_UNTIL (2027-06-30); from CLI_HINT_FROM
+// (2027-05-01) it first says so in one line on stderr, never on stdout. Dates, links and removal: kit/lib/cliname.mjs.
+import '../lib/envstart.mjs'
+import { shimHint } from '../lib/cliname.mjs'
+
+const hint = shimHint()
+if (hint) process.stderr.write(`${hint}\n`)
+await import('./dreamshift')
